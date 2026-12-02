@@ -42,7 +42,7 @@ SynthDef(\fqpOutput, { |foaBus=16, normBus=20, mode=1, volume=0.4, meter=0,
     foaProbeBus=0, foaProbe=0,
     ir0L=0, ir1L=0, ir2L=0, ir3L=0, ir4L=0, ir5L=0,
     ir0R=0, ir1R=0, ir2R=0, ir3R=0, ir4R=0, ir5R=0|
-    var foa, common, speakers, leftIR, rightIR, stereo, binaural, output;
+    var foa, common, speakers, leftIR, rightIR, stereo, binaural, output, blend;
     foa = In.ar(foaBus, 4) / In.ar(normBus, 1).max(1);
     Out.ar(foaProbeBus, foa * foaProbe);
     common = foa[0] * sqrt(2) / 6;
@@ -63,8 +63,10 @@ SynthDef(\fqpOutput, { |foaBus=16, normBus=20, mode=1, volume=0.4, meter=0,
     SendReply.kr(Impulse.kr(8) * meter, '/fqp/binaural',
         [Amplitude.kr(binaural[0]), Amplitude.kr(binaural[1])]);
     Out.ar(probeBus, binaural * probe);
-    output = stereo * (1 - mode) + binaural * mode;
-    Out.ar(0, Limiter.ar(output * volume, 0.85));
+    // Смена декодера и уровня не должна мгновенно обрывать сигнал.
+    blend = Lag.kr(mode, 0.03);
+    output = stereo * (1 - blend) + binaural * blend;
+    Out.ar(0, Limiter.ar(output * Lag.kr(volume, 0.02), 0.85));
 }).add;
 SynthDef(\fqpMeter, { |foaBus=16|
     SendReply.kr(Impulse.kr(8), '/fqp/level', [Amplitude.kr(In.ar(foaBus, 1))]);
@@ -132,7 +134,8 @@ if(~testMode == "check") {
     0.exit;
 } {
     if((~testMode == "smoke") or: { (~testMode == "load") or: {
-        (~testMode == "dense") or: { (~testMode == "verify") or: { ~testMode == "gui" } }
+        (~testMode == "dense") or: { (~testMode == "endurance") or: {
+            (~testMode == "verify") or: { ~testMode == "gui" } } }
     } }) {
         ~volume = 0
     };
@@ -279,7 +282,8 @@ if(~testMode == "check") {
                 0.exit;
             } {
             if((~testMode == "smoke") or: {
-                (~testMode == "load") or: { ~testMode == "dense" }
+                (~testMode == "load") or: {
+                    (~testMode == "dense") or: { ~testMode == "endurance" } }
             }) {
                 ~smokePeak = 0;
                 ~smokeBinaural = [0, 0];
@@ -293,6 +297,21 @@ if(~testMode == "check") {
                 ~meter = Synth.head(~decodeGroup, \fqpMeter, [\foaBus, ~foaBus.index]);
                 ~master.set(\meter, 1);
                 ~start.value;
+                if(~testMode == "endurance") {
+                    "FQP_SC_ENDURANCE_PHASE_60MS".postln;
+                    15.wait;
+                    ~hopMs = 30;
+                    ~sourceName = \guitar;
+                    ~master.set(\mode, 0);
+                    "FQP_SC_ENDURANCE_PHASE_30MS".postln;
+                    15.wait;
+                    ~hopMs = 10;
+                    ~sourceStepMs = 10;
+                    ~sourceName = \piano_E4;
+                    ~master.set(\mode, 1);
+                    "FQP_SC_ENDURANCE_PHASE_10MS".postln;
+                    15.wait;
+                };
                 if(~testMode == "load") {
                     "FQP_SC_LOAD_START".postln;
                     4.wait;
@@ -324,7 +343,8 @@ if(~testMode == "check") {
                     1.exit;
                 };
             } {
-                sliderRow = { |label, y, low, high, initial, setter|
+                ~guiSliders = IdentityDictionary.new;
+                sliderRow = { |key, label, y, low, high, initial, setter|
                     var title, slider, text;
                     title = StaticText(win, Rect(12, y, 150, 22)).string_(label);
                     slider = Slider(win, Rect(165, y, 235, 22));
@@ -336,6 +356,7 @@ if(~testMode == "check") {
                         setter.value(value);
                         text.string = value.asString;
                     };
+                    ~guiSliders[key] = slider;
                 };
                 {
                     win = Window("RAVE → grains → FOA → headphones", Rect(150, 120, 500, 365));
@@ -345,13 +366,13 @@ if(~testMode == "check") {
                     button = Button(win, Rect(320, 10, 160, 25))
                         .states_([["Запуск"], ["Стоп"]])
                         .action_({ |view| if(view.value == 1) { ~start.value } { ~stop.value } });
-                    sliderRow.value("Длина гранулы, мс", 48, 30, 250, ~grainMs, { |v| ~grainMs = v });
-                    sliderRow.value("Шаг, мс", 80, 30, 150, ~hopMs, { |v| ~hopMs = v });
-                    sliderRow.value("Шаг источника, мс", 112, 5, 120, ~sourceStepMs, { |v| ~sourceStepMs = v });
-                    sliderRow.value("Начальный азимут, °", 144, 0, 359, ~azStart, { |v| ~azStart = v });
-                    sliderRow.value("Угол на гранулу, °", 176, -90, 90, ~azStep, { |v| ~azStep = v });
-                    sliderRow.value("Высота, °", 208, -60, 60, ~elevation, { |v| ~elevation = v });
-                    sliderRow.value("Громкость", 240, 0, 0.8, ~volume, { |v|
+                    sliderRow.value(\grain, "Длина гранулы, мс", 48, 30, 250, ~grainMs, { |v| ~grainMs = v });
+                    sliderRow.value(\hop, "Шаг, мс", 80, 30, 150, ~hopMs, { |v| ~hopMs = v });
+                    sliderRow.value(\sourceStep, "Шаг источника, мс", 112, 5, 120, ~sourceStepMs, { |v| ~sourceStepMs = v });
+                    sliderRow.value(\azimuth, "Начальный азимут, °", 144, 0, 359, ~azStart, { |v| ~azStart = v });
+                    sliderRow.value(\azStep, "Угол на гранулу, °", 176, -90, 90, ~azStep, { |v| ~azStep = v });
+                    sliderRow.value(\elevation, "Высота, °", 208, -60, 60, ~elevation, { |v| ~elevation = v });
+                    sliderRow.value(\volume, "Громкость", 240, 0, 0.8, ~volume, { |v|
                         ~volume = v; ~master.set(\volume, v)
                     });
                     modeButton = Button(win, Rect(12, 280, 468, 26))
@@ -374,6 +395,13 @@ if(~testMode == "check") {
                         AppClock.sched(1, {
                             menu.valueAction = 1;
                             modeButton.valueAction = 1;
+                            ~guiSliders[\grain].valueAction = 0.5;
+                            ~guiSliders[\hop].valueAction = 0.5;
+                            ~guiSliders[\sourceStep].valueAction = 0.5;
+                            ~guiSliders[\azimuth].valueAction = 0.5;
+                            ~guiSliders[\azStep].valueAction = 0.75;
+                            ~guiSliders[\elevation].valueAction = 0.75;
+                            ~guiSliders[\volume].valueAction = 0;
                             nil
                         });
                         AppClock.sched(2.5, {
@@ -384,7 +412,14 @@ if(~testMode == "check") {
                             s.quit;
                             ("FQP_SC_GUI_FOA_LEVEL " ++ ~guiPeak).postln;
                             if((~guiPeak > 0.00001) and: { ~sourceName == \piano_E4 }
-                                and: { ~mode == 0 } and: { ~running.not }) {
+                                and: { ~mode == 0 } and: { ~running.not }
+                                and: { (~grainMs - 140).abs < 0.11 }
+                                and: { (~hopMs - 90).abs < 0.11 }
+                                and: { (~sourceStepMs - 62.5).abs < 0.11 }
+                                and: { (~azStart - 179.5).abs < 0.11 }
+                                and: { (~azStep - 45).abs < 0.11 }
+                                and: { (~elevation - 30).abs < 0.11 }
+                                and: { ~volume == 0 }) {
                                 "FQP_SC_GUI_OK".postln;
                                 0.exit;
                             } {
