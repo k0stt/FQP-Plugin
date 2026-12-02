@@ -1,0 +1,226 @@
+// RAVE реконструирован заранее; гранулы, FOA и HRIR работают в SuperCollider.
+(
+~assetDir = (PathName(thisProcess.nowExecutingPath).pathOnly +/+ "../../data/sc_prototype").standardizePath;
+if(File.exists(~assetDir +/+ "manifest.json").not) {
+    "Нет data/sc_prototype; сначала запустите scripts/prepare_sc_prototype.py".error;
+    1.exit;
+};
+s = Server.local;
+s.options.sampleRate = 44100;
+s.options.numOutputBusChannels = 2;
+s.options.memSize = 32768;
+s.options.blockSize = 64;
+
+~names = [\piano_C4, \piano_E4, \guitar];
+~directions = ["front", "left", "back", "right", "up", "down"];
+~sourceName = \piano_C4;
+~grainMs = 120;
+~hopMs = 60;
+~sourceStepMs = 45;
+~azStart = 0;
+~azStep = 30;
+~elevation = 0;
+~volume = 0.4;
+~mode = 1;
+~running = false;
+
+SynthDef(\fqpGrain, { |foaBus=16, normBus=20, buf=0, start=0, dur=0.12, az=0, el=0, amp=1|
+    var phase, window, signal, azRad, elRad;
+    phase = Line.ar(0, 1, dur, doneAction: 2);
+    window = (1 - (phase * (2 * pi)).cos) * 0.5;
+    signal = PlayBuf.ar(1, buf, BufRateScale.kr(buf), startPos: start) * window * amp;
+    azRad = az * pi / 180;
+    elRad = el * pi / 180;
+    Out.ar(foaBus, [signal / sqrt(2), signal * elRad.cos * azRad.sin,
+        signal * elRad.sin, signal * elRad.cos * azRad.cos]);
+    Out.ar(normBus, window * amp.abs);
+}).add;
+
+SynthDef(\fqpOutput, { |foaBus=16, normBus=20, mode=1, volume=0.4, meter=0,
+    ir0L=0, ir1L=0, ir2L=0, ir3L=0, ir4L=0, ir5L=0,
+    ir0R=0, ir1R=0, ir2R=0, ir3R=0, ir4R=0, ir5R=0|
+    var foa, xyz, dirs, speakers, leftIR, rightIR, stereo, binaural, output;
+    foa = In.ar(foaBus, 4) / In.ar(normBus, 1).max(1);
+    xyz = [foa[3], foa[1], foa[2]];
+    dirs = [[1, 0, 0], [0, 1, 0], [-1, 0, 0],
+        [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    speakers = dirs.collect { |dir|
+        (foa[0] * sqrt(2) / 6) +
+        ((xyz[0] * dir[0] + xyz[1] * dir[1] + xyz[2] * dir[2]) * 0.5)
+    };
+    leftIR = [ir0L, ir1L, ir2L, ir3L, ir4L, ir5L];
+    rightIR = [ir0R, ir1R, ir2R, ir3R, ir4R, ir5R];
+    stereo = [((foa[0] * sqrt(2)) + foa[1]) * 0.5,
+        ((foa[0] * sqrt(2)) - foa[1]) * 0.5];
+    binaural = [
+        Mix.fill(6, { |i| PartConv.ar(speakers[i], 512, leftIR[i]) }),
+        Mix.fill(6, { |i| PartConv.ar(speakers[i], 512, rightIR[i]) })
+    ];
+    SendReply.kr(Impulse.kr(8) * meter, '/fqp/binaural',
+        [Amplitude.kr(binaural[0]), Amplitude.kr(binaural[1])]);
+    output = stereo * (1 - mode) + binaural * mode;
+    Out.ar(0, Limiter.ar(output * volume, 0.85));
+}).add;
+SynthDef(\fqpMeter, { |foaBus=16|
+    SendReply.kr(Impulse.kr(8), '/fqp/level', [Amplitude.kr(In.ar(foaBus, 1))]);
+}).add;
+
+~stop = {
+    ~running = false;
+    if(~routine.notNil) { ~routine.stop; ~routine = nil };
+    if(~grainGroup.notNil) { ~grainGroup.freeAll };
+};
+~start = {
+    ~stop.value;
+    ~running = true;
+    ~routine = Routine({
+        var index = 0, buf, grainFrames, sourceStep, startFrame;
+        while { ~running } {
+            buf = ~sources[~sourceName];
+            grainFrames = (~grainMs * s.sampleRate / 1000).round.asInteger.clip(3, buf.numFrames);
+            sourceStep = (~sourceStepMs * s.sampleRate / 1000).round.asInteger.max(1);
+            startFrame = (index * sourceStep) % (buf.numFrames - grainFrames + 1);
+            Synth.tail(~grainGroup, \fqpGrain, [
+                \foaBus, ~foaBus.index, \normBus, ~normBus.index, \buf, buf.bufnum,
+                \start, startFrame, \dur, grainFrames / s.sampleRate,
+                \az, (~azStart + (index * ~azStep)) % 360, \el, ~elevation, \amp, 1
+            ]);
+            index = index + 1;
+            (~hopMs / 1000).wait;
+        };
+    }).play(TempoClock.default);
+};
+~cleanup = {
+    ~stop.value;
+    if(~master.notNil) { ~master.free };
+    if(~grainGroup.notNil) { ~grainGroup.free };
+    if(~decodeGroup.notNil) { ~decodeGroup.free };
+    if(~sources.notNil) { ~sources.values.do(_.free) };
+    if(~irSpec.notNil) { ~irSpec.do(_.free) };
+    if(~foaBus.notNil) { ~foaBus.free };
+    if(~normBus.notNil) { ~normBus.free };
+};
+
+if("FQP_SC_TEST".getenv == "check") {
+    "FQP_SC_DEFS_OK".postln;
+    0.exit;
+} {
+    if(["smoke", "gui"].includes("FQP_SC_TEST".getenv)) { ~volume = 0 };
+    s.waitForBoot({
+        Routine({
+            var raw, irArgs, win, button, menu, modeButton, sliderRow;
+            ~sources = IdentityDictionary.new;
+            ~names.do { |name|
+                ~sources[name] = Buffer.read(s, ~assetDir +/+ ("source_" ++ name.asString ++ ".wav"));
+            };
+            raw = Array.new;
+            ~directions.do { |name|
+                ["L", "R"].do { |ear|
+                    raw = raw.add(Buffer.read(s, ~assetDir +/+ ("hrir_" ++ name ++ "_" ++ ear ++ ".wav")));
+                };
+            };
+            s.sync;
+            ~irSpec = raw.collect { |buffer|
+                var prepared;
+                prepared = Buffer.alloc(s, PartConv.calcBufSize(512, buffer), 1);
+                prepared.preparePartConv(buffer, 512);
+                prepared
+            };
+            s.sync;
+            raw.do(_.free);
+            ~foaBus = Bus.audio(s, 4);
+            ~normBus = Bus.audio(s, 1);
+            ~grainGroup = Group.head(s);
+            ~decodeGroup = Group.after(~grainGroup);
+            irArgs = Array.new;
+            6.do { |i|
+                irArgs = irArgs.add(("ir" ++ i ++ "L").asSymbol).add(~irSpec[i * 2].bufnum);
+                irArgs = irArgs.add(("ir" ++ i ++ "R").asSymbol).add(~irSpec[i * 2 + 1].bufnum);
+            };
+            ~master = Synth.head(~decodeGroup, \fqpOutput, [
+                \foaBus, ~foaBus.index, \normBus, ~normBus.index,
+                \mode, ~mode, \volume, ~volume
+            ] ++ irArgs);
+            "FQP_SC_READY".postln;
+            if("FQP_SC_TEST".getenv == "smoke") {
+                ~smokePeak = 0;
+                ~smokeBinaural = [0, 0];
+                OSCdef(\fqpSmokeMeter, { |message|
+                    ~smokePeak = ~smokePeak.max(message[3]);
+                }, '/fqp/level');
+                OSCdef(\fqpSmokeBinaural, { |message|
+                    ~smokeBinaural[0] = ~smokeBinaural[0].max(message[3]);
+                    ~smokeBinaural[1] = ~smokeBinaural[1].max(message[4]);
+                }, '/fqp/binaural');
+                ~meter = Synth.head(~decodeGroup, \fqpMeter, [\foaBus, ~foaBus.index]);
+                ~master.set(\meter, 1);
+                ~start.value;
+                3.wait;
+                ("FQP_SC_CPU_AVG_PEAK " ++ s.avgCPU ++ " " ++ s.peakCPU).postln;
+                ~meter.free;
+                OSCdef(\fqpSmokeMeter).free;
+                OSCdef(\fqpSmokeBinaural).free;
+                ~cleanup.value;
+                s.quit;
+                ("FQP_SC_FOA_LEVEL " ++ ~smokePeak).postln;
+                ("FQP_SC_BINAURAL_LEVEL " ++ ~smokeBinaural).postln;
+                if((~smokePeak > 0.00001) and: { ~smokeBinaural.minItem > 0.00001 }) {
+                    "FQP_SC_SMOKE_OK".postln;
+                    0.exit;
+                } {
+                    "FQP_SC_SMOKE_SILENT".error;
+                    1.exit;
+                };
+            } {
+                sliderRow = { |label, y, low, high, initial, setter|
+                    var title, slider, text;
+                    title = StaticText(win, Rect(12, y, 150, 22)).string_(label);
+                    slider = Slider(win, Rect(165, y, 235, 22));
+                    text = StaticText(win, Rect(410, y, 70, 22));
+                    slider.value = (initial - low) / (high - low);
+                    text.string = initial.asString;
+                    slider.action = { |view|
+                        var value = (low + (view.value * (high - low))).round(0.1);
+                        setter.value(value);
+                        text.string = value.asString;
+                    };
+                };
+                {
+                    win = Window("RAVE → grains → FOA → headphones", Rect(150, 120, 500, 365));
+                    StaticText(win, Rect(12, 10, 110, 22)).string_("Источник RAVE");
+                    menu = PopUpMenu(win, Rect(130, 10, 170, 22)).items_(~names.collect(_.asString));
+                    menu.action = { |view| ~sourceName = ~names[view.value] };
+                    button = Button(win, Rect(320, 10, 160, 25))
+                        .states_([["Запуск"], ["Стоп"]])
+                        .action_({ |view| if(view.value == 1) { ~start.value } { ~stop.value } });
+                    sliderRow.value("Длина гранулы, мс", 48, 30, 250, ~grainMs, { |v| ~grainMs = v });
+                    sliderRow.value("Шаг, мс", 80, 30, 150, ~hopMs, { |v| ~hopMs = v });
+                    sliderRow.value("Шаг источника, мс", 112, 5, 120, ~sourceStepMs, { |v| ~sourceStepMs = v });
+                    sliderRow.value("Начальный азимут, °", 144, 0, 359, ~azStart, { |v| ~azStart = v });
+                    sliderRow.value("Угол на гранулу, °", 176, -90, 90, ~azStep, { |v| ~azStep = v });
+                    sliderRow.value("Высота, °", 208, -60, 60, ~elevation, { |v| ~elevation = v });
+                    sliderRow.value("Громкость", 240, 0, 0.8, ~volume, { |v|
+                        ~volume = v; ~master.set(\volume, v)
+                    });
+                    modeButton = Button(win, Rect(12, 280, 468, 26))
+                        .states_([["Бинауральный SADIE II"], ["Только стереомонитор"]])
+                        .action_({ |view| ~mode = 1 - view.value; ~master.set(\mode, ~mode) });
+                    StaticText(win, Rect(12, 313, 480, 40))
+                        .string_("RAVE заранее в WAV. Перед/зад не подтверждены на слух.");
+                    win.onClose = { ~cleanup.value };
+                    win.front;
+                    if("FQP_SC_TEST".getenv == "gui") {
+                        AppClock.sched(2, {
+                            win.close;
+                            s.quit;
+                            "FQP_SC_GUI_OK".postln;
+                            0.exit;
+                            nil
+                        });
+                    };
+                }.defer;
+            };
+        }).play(AppClock);
+    });
+};
+)
