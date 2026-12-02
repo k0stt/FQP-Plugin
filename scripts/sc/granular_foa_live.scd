@@ -38,17 +38,20 @@ SynthDef(\fqpGrain, { |foaBus=16, normBus=20, buf=0, start=0, dur=0.12, az=0, el
 }).add;
 
 SynthDef(\fqpOutput, { |foaBus=16, normBus=20, mode=1, volume=0.4, meter=0,
+    probeBus=0, probe=0, speakerProbeBus=0, speakerProbe=0,
+    foaProbeBus=0, foaProbe=0,
     ir0L=0, ir1L=0, ir2L=0, ir3L=0, ir4L=0, ir5L=0,
     ir0R=0, ir1R=0, ir2R=0, ir3R=0, ir4R=0, ir5R=0|
-    var foa, xyz, dirs, speakers, leftIR, rightIR, stereo, binaural, output;
+    var foa, common, speakers, leftIR, rightIR, stereo, binaural, output;
     foa = In.ar(foaBus, 4) / In.ar(normBus, 1).max(1);
-    xyz = [foa[3], foa[1], foa[2]];
-    dirs = [[1, 0, 0], [0, 1, 0], [-1, 0, 0],
-        [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-    speakers = dirs.collect { |dir|
-        (foa[0] * sqrt(2) / 6) +
-        ((xyz[0] * dir[0] + xyz[1] * dir[1] + xyz[2] * dir[2]) * 0.5)
-    };
+    Out.ar(foaProbeBus, foa * foaProbe);
+    common = foa[0] * sqrt(2) / 6;
+    speakers = [
+        common + (foa[3] * 0.5), common + (foa[1] * 0.5),
+        common - (foa[3] * 0.5), common - (foa[1] * 0.5),
+        common + (foa[2] * 0.5), common - (foa[2] * 0.5)
+    ];
+    Out.ar(speakerProbeBus, speakers * speakerProbe);
     leftIR = [ir0L, ir1L, ir2L, ir3L, ir4L, ir5L];
     rightIR = [ir0R, ir1R, ir2R, ir3R, ir4R, ir5R];
     stereo = [((foa[0] * sqrt(2)) + foa[1]) * 0.5,
@@ -59,17 +62,35 @@ SynthDef(\fqpOutput, { |foaBus=16, normBus=20, mode=1, volume=0.4, meter=0,
     ];
     SendReply.kr(Impulse.kr(8) * meter, '/fqp/binaural',
         [Amplitude.kr(binaural[0]), Amplitude.kr(binaural[1])]);
+    Out.ar(probeBus, binaural * probe);
     output = stereo * (1 - mode) + binaural * mode;
     Out.ar(0, Limiter.ar(output * volume, 0.85));
 }).add;
 SynthDef(\fqpMeter, { |foaBus=16|
     SendReply.kr(Impulse.kr(8), '/fqp/level', [Amplitude.kr(In.ar(foaBus, 1))]);
 }).add;
+SynthDef(\fqpCapture, { |foaBus=16, normBus=20, target=0|
+    var foa = In.ar(foaBus, 4) / In.ar(normBus, 1).max(1);
+    RecordBuf.ar(foa, target, loop: 0, doneAction: 2);
+}).add;
+SynthDef(\fqpCaptureStereo, { |inputBus=16, target=0|
+    RecordBuf.ar(In.ar(inputBus, 2), target, loop: 0, doneAction: 2);
+}).add;
+SynthDef(\fqpCaptureFour, { |inputBus=16, target=0|
+    RecordBuf.ar(In.ar(inputBus, 4), target, loop: 0, doneAction: 2);
+}).add;
+SynthDef(\fqpCaptureSix, { |inputBus=16, target=0|
+    RecordBuf.ar(In.ar(inputBus, 6), target, loop: 0, doneAction: 2);
+}).add;
+SynthDef(\fqpIRProbe, { |outBus=16, irL=0, irR=0|
+    var impulse = DC.ar(1) - Delay1.ar(DC.ar(1));
+    Line.kr(0, 1, 0.2, doneAction: 2);
+    Out.ar(outBus, [PartConv.ar(impulse, 512, irL), PartConv.ar(impulse, 512, irR)]);
+}).add;
 
 ~stop = {
     ~running = false;
     if(~routine.notNil) { ~routine.stop; ~routine = nil };
-    if(~grainGroup.notNil) { ~grainGroup.freeAll };
 };
 ~start = {
     ~stop.value;
@@ -93,6 +114,7 @@ SynthDef(\fqpMeter, { |foaBus=16|
 };
 ~cleanup = {
     ~stop.value;
+    if(~grainGroup.notNil) { ~grainGroup.freeAll };
     if(~master.notNil) { ~master.free };
     if(~grainGroup.notNil) { ~grainGroup.free };
     if(~decodeGroup.notNil) { ~decodeGroup.free };
@@ -100,6 +122,9 @@ SynthDef(\fqpMeter, { |foaBus=16|
     if(~irSpec.notNil) { ~irSpec.do(_.free) };
     if(~foaBus.notNil) { ~foaBus.free };
     if(~normBus.notNil) { ~normBus.free };
+    if(~probeBus.notNil) { ~probeBus.free };
+    if(~speakerBus.notNil) { ~speakerBus.free };
+    if(~foaProbeBus.notNil) { ~foaProbeBus.free };
 };
 
 if(~testMode == "check") {
@@ -107,7 +132,7 @@ if(~testMode == "check") {
     0.exit;
 } {
     if((~testMode == "smoke") or: { (~testMode == "load") or: {
-        (~testMode == "dense") or: { ~testMode == "gui" }
+        (~testMode == "dense") or: { (~testMode == "verify") or: { ~testMode == "gui" } }
     } }) {
         ~volume = 0
     };
@@ -156,6 +181,103 @@ if(~testMode == "check") {
                 \mode, ~mode, \volume, ~volume
             ] ++ irArgs);
             "FQP_SC_READY".postln;
+            if(~testMode == "verify") {
+                var captureDir, capturePath, overlapPath, binauralPath, irPath, speakerPath, masterFoaPath;
+                captureDir = (PathName(thisProcess.nowExecutingPath).pathOnly
+                    +/+ "../../outputs/sc_validation").standardizePath;
+                File.mkdir(captureDir);
+                capturePath = captureDir +/+ "foa_left.wav";
+                binauralPath = captureDir +/+ "binaural_left.wav";
+                speakerPath = captureDir +/+ "speakers_left.wav";
+                masterFoaPath = captureDir +/+ "master_foa_left.wav";
+                ~captureBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 4);
+                ~stereoBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 2);
+                ~speakerBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 6);
+                ~masterFoaBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 4);
+                ~probeBus = Bus.audio(s, 2);
+                ~speakerBus = Bus.audio(s, 6);
+                ~foaProbeBus = Bus.audio(s, 4);
+                s.sync;
+                ~master.set(\probeBus, ~probeBus.index, \probe, 1,
+                    \speakerProbeBus, ~speakerBus.index, \speakerProbe, 1,
+                    \foaProbeBus, ~foaProbeBus.index, \foaProbe, 1);
+                Synth.head(~decodeGroup, \fqpCapture, [
+                    \foaBus, ~foaBus.index, \normBus, ~normBus.index,
+                    \target, ~captureBuffer.bufnum
+                ]);
+                Synth.tail(~decodeGroup, \fqpCaptureStereo, [
+                    \inputBus, ~probeBus.index, \target, ~stereoBuffer.bufnum
+                ]);
+                Synth.tail(~decodeGroup, \fqpCaptureSix, [
+                    \inputBus, ~speakerBus.index, \target, ~speakerBuffer.bufnum
+                ]);
+                Synth.tail(~decodeGroup, \fqpCaptureFour, [
+                    \inputBus, ~foaProbeBus.index, \target, ~masterFoaBuffer.bufnum
+                ]);
+                0.05.wait;
+                Synth.tail(~grainGroup, \fqpGrain, [
+                    \foaBus, ~foaBus.index, \normBus, ~normBus.index,
+                    \buf, ~sources[\piano_C4].bufnum, \start, 16000,
+                    \dur, 0.12, \az, 90, \el, 0, \amp, 1
+                ]);
+                0.55.wait;
+                ~captureBuffer.write(capturePath, "WAV", "float");
+                ~stereoBuffer.write(binauralPath, "WAV", "float");
+                ~speakerBuffer.write(speakerPath, "WAV", "float");
+                ~masterFoaBuffer.write(masterFoaPath, "WAV", "float");
+                s.sync;
+                ~captureBuffer.free;
+                ~stereoBuffer.free;
+                ~speakerBuffer.free;
+                ~masterFoaBuffer.free;
+                ~master.set(\probe, 0, \speakerProbe, 0, \foaProbe, 0);
+                overlapPath = captureDir +/+ "foa_overlap.wav";
+                ~captureBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 4);
+                s.sync;
+                Synth.head(~decodeGroup, \fqpCapture, [
+                    \foaBus, ~foaBus.index, \normBus, ~normBus.index,
+                    \target, ~captureBuffer.bufnum
+                ]);
+                0.05.wait;
+                s.makeBundle(s.latency, {
+                    [0, 90].do { |angle|
+                        Synth.tail(~grainGroup, \fqpGrain, [
+                            \foaBus, ~foaBus.index, \normBus, ~normBus.index,
+                            \buf, ~sources[\piano_C4].bufnum, \start, 16000,
+                            \dur, 0.12, \az, angle, \el, 0, \amp, 1
+                        ]);
+                    };
+                });
+                0.55.wait;
+                ~captureBuffer.write(overlapPath, "WAV", "float");
+                s.sync;
+                ~captureBuffer.free;
+                irPath = captureDir +/+ "hrir_probe.wav";
+                ~stereoBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 2);
+                s.sync;
+                Synth.tail(~decodeGroup, \fqpCaptureStereo, [
+                    \inputBus, ~probeBus.index, \target, ~stereoBuffer.bufnum
+                ]);
+                s.makeBundle(s.latency, {
+                    Synth.after(~master, \fqpIRProbe, [
+                        \outBus, ~probeBus.index,
+                        \irL, ~irSpec[2].bufnum, \irR, ~irSpec[3].bufnum
+                    ]);
+                });
+                0.55.wait;
+                ~stereoBuffer.write(irPath, "WAV", "float");
+                s.sync;
+                ~stereoBuffer.free;
+                ~cleanup.value;
+                s.quit;
+                ("FQP_SC_CAPTURE " ++ capturePath).postln;
+                ("FQP_SC_CAPTURE " ++ binauralPath).postln;
+                ("FQP_SC_CAPTURE " ++ speakerPath).postln;
+                ("FQP_SC_CAPTURE " ++ masterFoaPath).postln;
+                ("FQP_SC_CAPTURE " ++ overlapPath).postln;
+                ("FQP_SC_CAPTURE " ++ irPath).postln;
+                0.exit;
+            } {
             if((~testMode == "smoke") or: {
                 (~testMode == "load") or: { ~testMode == "dense" }
             }) {
@@ -240,15 +362,40 @@ if(~testMode == "check") {
                     win.onClose = { ~cleanup.value };
                     win.front;
                     if(~testMode == "gui") {
-                        AppClock.sched(2, {
+                        ~guiPeak = 0;
+                        OSCdef(\fqpGuiMeter, { |message|
+                            ~guiPeak = ~guiPeak.max(message[3]);
+                        }, '/fqp/level');
+                        ~guiMeter = Synth.head(~decodeGroup, \fqpMeter, [\foaBus, ~foaBus.index]);
+                        AppClock.sched(0.3, {
+                            button.valueAction = 1;
+                            nil
+                        });
+                        AppClock.sched(1, {
+                            menu.valueAction = 1;
+                            modeButton.valueAction = 1;
+                            nil
+                        });
+                        AppClock.sched(2.5, {
+                            button.valueAction = 0;
+                            ~guiMeter.free;
+                            OSCdef(\fqpGuiMeter).free;
                             win.close;
                             s.quit;
-                            "FQP_SC_GUI_OK".postln;
-                            0.exit;
+                            ("FQP_SC_GUI_FOA_LEVEL " ++ ~guiPeak).postln;
+                            if((~guiPeak > 0.00001) and: { ~sourceName == \piano_E4 }
+                                and: { ~mode == 0 } and: { ~running.not }) {
+                                "FQP_SC_GUI_OK".postln;
+                                0.exit;
+                            } {
+                                "FQP_SC_GUI_FAILED".error;
+                                1.exit;
+                            };
                             nil
                         });
                     };
                 }.defer;
+            };
             };
         }).play(AppClock);
     });
