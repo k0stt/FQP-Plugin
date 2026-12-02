@@ -1,6 +1,7 @@
 // RAVE реконструирован заранее; гранулы, FOA и HRIR работают в SuperCollider.
 (
 ~assetDir = (PathName(thisProcess.nowExecutingPath).pathOnly +/+ "../../data/sc_prototype").standardizePath;
+~testMode = "FQP_SC_TEST".getenv;
 if(File.exists(~assetDir +/+ "manifest.json").not) {
     "Нет data/sc_prototype; сначала запустите scripts/prepare_sc_prototype.py".error;
     1.exit;
@@ -101,11 +102,24 @@ SynthDef(\fqpMeter, { |foaBus=16|
     if(~normBus.notNil) { ~normBus.free };
 };
 
-if("FQP_SC_TEST".getenv == "check") {
+if(~testMode == "check") {
     "FQP_SC_DEFS_OK".postln;
     0.exit;
 } {
-    if(["smoke", "gui"].includes("FQP_SC_TEST".getenv)) { ~volume = 0 };
+    if((~testMode == "smoke") or: { (~testMode == "load") or: {
+        (~testMode == "dense") or: { ~testMode == "gui" }
+    } }) {
+        ~volume = 0
+    };
+    if(~testMode == "load") {
+        ~grainMs = 120;
+        ~hopMs = 60;
+    };
+    if(~testMode == "dense") {
+        ~grainMs = 120;
+        ~hopMs = 10;
+        ~sourceStepMs = 10;
+    };
     s.waitForBoot({
         Routine({
             var raw, irArgs, win, button, menu, modeButton, sliderRow;
@@ -142,7 +156,9 @@ if("FQP_SC_TEST".getenv == "check") {
                 \mode, ~mode, \volume, ~volume
             ] ++ irArgs);
             "FQP_SC_READY".postln;
-            if("FQP_SC_TEST".getenv == "smoke") {
+            if((~testMode == "smoke") or: {
+                (~testMode == "load") or: { ~testMode == "dense" }
+            }) {
                 ~smokePeak = 0;
                 ~smokeBinaural = [0, 0];
                 OSCdef(\fqpSmokeMeter, { |message|
@@ -155,7 +171,21 @@ if("FQP_SC_TEST".getenv == "check") {
                 ~meter = Synth.head(~decodeGroup, \fqpMeter, [\foaBus, ~foaBus.index]);
                 ~master.set(\meter, 1);
                 ~start.value;
-                3.wait;
+                if(~testMode == "load") {
+                    "FQP_SC_LOAD_START".postln;
+                    4.wait;
+                    "FQP_SC_LOAD_SWITCH_1".postln;
+                    ~sourceName = \guitar;
+                    ~azStep = -45;
+                    ~master.set(\mode, 0);
+                    4.wait;
+                    "FQP_SC_LOAD_SWITCH_2".postln;
+                    ~sourceName = \piano_E4;
+                    ~master.set(\mode, 1);
+                    4.wait;
+                } {
+                    3.wait;
+                };
                 ("FQP_SC_CPU_AVG_PEAK " ++ s.avgCPU ++ " " ++ s.peakCPU).postln;
                 ~meter.free;
                 OSCdef(\fqpSmokeMeter).free;
@@ -209,7 +239,7 @@ if("FQP_SC_TEST".getenv == "check") {
                         .string_("RAVE заранее в WAV. Перед/зад не подтверждены на слух.");
                     win.onClose = { ~cleanup.value };
                     win.front;
-                    if("FQP_SC_TEST".getenv == "gui") {
+                    if(~testMode == "gui") {
                         AppClock.sched(2, {
                             win.close;
                             s.quit;
