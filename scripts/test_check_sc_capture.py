@@ -2,7 +2,9 @@ import unittest
 
 import numpy as np
 
-from check_sc_capture import check_binaural, check_capture, check_overlap
+from check_sc_capture import (
+    check_binaural, check_capture, check_monitor, check_overlap, check_stereo_output,
+)
 from decode_foa_binaural import virtual_speakers
 from scipy.signal import fftconvolve
 from render_granular_foa import Grain, render_foa
@@ -59,6 +61,25 @@ class SCFOACaptureTests(unittest.TestCase):
         corrupted[:, 1] = speakers[:, 0]
         with self.assertRaises(ValueError):
             check_binaural(foa, corrupted, output, probe, hrirs)
+
+    def test_monitor_must_not_silence_stereo(self):
+        reference = np.zeros((6000, 2))
+        reference[500:5000, 0] = .2
+        monitor = np.zeros((6000, 6))
+        monitor[:, 2:4] = reference
+        self.assertLess(check_monitor(monitor, reference, 0)["relative_error"], 1e-8)
+        monitor[:, 2:4] = 0
+        with self.assertRaises(ValueError):
+            check_monitor(monitor, reference, 0)
+
+    def test_stereo_limiter_output_must_be_audible(self):
+        monitor = np.zeros((6000, 6))
+        monitor[500:3000, 2] = .2
+        output = np.zeros((6000, 2))
+        output[700:3200, 0] = .08
+        self.assertEqual(check_stereo_output(output, monitor)["delay_samples"], 200)
+        with self.assertRaises(ValueError):
+            check_stereo_output(np.zeros_like(output), monitor)
 
 
 if __name__ == "__main__":

@@ -104,6 +104,53 @@ def check_binaural(foa: np.ndarray, speakers: np.ndarray, binaural: np.ndarray,
     return {"speaker_relative_error": speaker_error, "binaural": ears, "direct_hrir_probe": probes}
 
 
+def check_monitor(monitor: np.ndarray, reference: np.ndarray, mode: int,
+                  sr: int = 44100) -> dict:
+    """Проверяет именно выход переключателя, а не только входы декодеров."""
+    if (mode not in (0, 1) or monitor.ndim != 2 or monitor.shape[1] != 6
+            or reference.shape != (len(monitor), 2)
+            or not np.isfinite(monitor).all() or not np.isfinite(reference).all()):
+        raise ValueError("Неверная запись переключателя")
+    level = np.max(np.abs(reference), axis=1)
+    active = np.flatnonzero(level > max(float(level.max()) * .02, 1e-8))
+    if not len(active):
+        raise ValueError("Контрольный сигнал отсутствует")
+    # Lag.kr сглаживает смену режима: проверяем устойчивую часть после 50 мс.
+    selected = (np.arange(len(reference)) >= active[0] + round(sr * .05)) & (
+        level > level.max() * .02)
+    if selected.sum() < 100:
+        raise ValueError("Недостаточно активных отсчётов после перехода")
+    target = reference[selected]
+    actual = monitor[selected, 2:4]
+    relative_error = float(np.linalg.norm(actual - target) / np.linalg.norm(target))
+    if relative_error > .03:
+        raise ValueError(f"Режим {mode}: выход переключателя не совпадает с источником")
+    return {"mode": mode, "relative_error": relative_error,
+            "output_peak": np.max(np.abs(monitor[:, 2:4]), axis=0).tolist()}
+
+
+def check_stereo_output(output: np.ndarray, monitor: np.ndarray,
+                        volume: float = .4, sr: int = 44100) -> dict:
+    if (output.ndim != 2 or output.shape[1] != 2
+            or monitor.shape != (len(output), 6)
+            or not np.isfinite(output).all() or not np.isfinite(monitor).all()):
+        raise ValueError("Неверная запись стереовыхода")
+    expected = monitor[:, 2] * volume
+    if np.linalg.norm(expected) < 1e-8:
+        raise ValueError("Нет сигнала до ограничителя")
+    lag = int(np.argmax(np.abs(correlate(output[:, 0], expected, mode="full", method="fft")))
+              - len(expected) + 1)
+    if lag < 0 or lag > round(.1 * sr):
+        raise ValueError("Неправдоподобная задержка ограничителя")
+    actual = output[lag:, 0]
+    reference = expected[:len(actual)]
+    relative_error = float(np.linalg.norm(actual - reference) / np.linalg.norm(reference))
+    if relative_error > .03:
+        raise ValueError("Стереосигнал отсутствует или искажён после ограничителя")
+    return {"delay_samples": lag, "relative_error": relative_error,
+            "output_peak": float(np.max(np.abs(output)))}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--foa", type=Path, default=Path("outputs/sc_validation/foa_left.wav"))
@@ -111,6 +158,11 @@ if __name__ == "__main__":
     parser.add_argument("--source", type=Path, default=Path("data/sc_prototype/source_piano_C4.wav"))
     parser.add_argument("--speakers", type=Path, default=Path("outputs/sc_validation/speakers_left.wav"))
     parser.add_argument("--binaural", type=Path, default=Path("outputs/sc_validation/binaural_left.wav"))
+    parser.add_argument("--stereo-monitor", type=Path, default=Path("outputs/sc_validation/stereo_monitor_left.wav"))
+    parser.add_argument("--stereo-output", type=Path, default=Path("outputs/sc_validation/stereo_output_left.wav"))
+    parser.add_argument("--binaural-mode", type=Path, default=Path("outputs/sc_validation/binaural_mode_left.wav"))
+    parser.add_argument("--binaural-mode-reference", type=Path,
+                        default=Path("outputs/sc_validation/binaural_mode_reference.wav"))
     parser.add_argument("--hrir-probe", type=Path, default=Path("outputs/sc_validation/hrir_probe.wav"))
     parser.add_argument("--hrtf", type=Path, default=Path("data/hrtf") / SOFA_NAME)
     parser.add_argument("--report", type=Path, default=Path("outputs/sc_validation/check.json"))
@@ -141,6 +193,24 @@ if __name__ == "__main__":
     hrirs, metadata = load_hrirs(args.hrtf, sr)
     report["binaural_check"] = check_binaural(foa, extra["speakers"], extra["binaural"],
                                               extra["hrir_probe"], hrirs)
+    stereo_monitor, monitor_sr = sf.read(args.stereo_monitor, dtype="float64", always_2d=True)
+    mode_monitor, mode_sr = sf.read(args.binaural_mode, dtype="float64", always_2d=True)
+    mode_reference, reference_sr = sf.read(args.binaural_mode_reference, dtype="float64", always_2d=True)
+    if (monitor_sr, mode_sr, reference_sr) != (sr, sr, sr):
+        parser.error("Неверная частота записи режима")
+    expected_stereo = np.column_stack(((foa[:, 0] * np.sqrt(2) + foa[:, 1]) / 2,
+                                       (foa[:, 0] * np.sqrt(2) - foa[:, 1]) / 2))
+    report["monitor_stereo"] = check_monitor(stereo_monitor, expected_stereo, 0, sr)
+    report["monitor_binaural"] = check_monitor(mode_monitor, mode_reference, 1, sr)
+    stereo_output, output_sr = sf.read(args.stereo_output, dtype="float64", always_2d=True)
+    if output_sr != sr:
+        parser.error("Неверная частота записи после ограничителя")
+    report["stereo_output"] = check_stereo_output(stereo_output, stereo_monitor, sr=sr)
+    for key, path in (("stereo_monitor", args.stereo_monitor),
+                      ("binaural_mode", args.binaural_mode),
+                      ("stereo_output", args.stereo_output),
+                      ("binaural_mode_reference", args.binaural_mode_reference)):
+        report[key + "_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     report["hrtf_sha256"] = hashlib.sha256(args.hrtf.read_bytes()).hexdigest()
     report["hrir_indices"] = metadata["source_indices"]
     args.report.parent.mkdir(parents=True, exist_ok=True)

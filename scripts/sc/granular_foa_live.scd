@@ -9,6 +9,7 @@ if(File.exists(~assetDir +/+ "manifest.json").not) {
 s = Server.local;
 s.options.sampleRate = 44100;
 s.options.numOutputBusChannels = 2;
+s.options.numInputBusChannels = 0; // Вход не нужен; не активировать микрофон при прослушивании в Bluetooth-наушниках.
 s.options.memSize = 32768;
 s.options.blockSize = 64;
 
@@ -39,7 +40,8 @@ SynthDef(\fqpGrain, { |foaBus=16, normBus=20, buf=0, start=0, dur=0.12, az=0, el
 
 SynthDef(\fqpOutput, { |foaBus=16, normBus=20, mode=1, volume=0.4, meter=0,
     probeBus=0, probe=0, speakerProbeBus=0, speakerProbe=0,
-    foaProbeBus=0, foaProbe=0,
+    foaProbeBus=0, foaProbe=0, monitorProbeBus=0, monitorProbe=0,
+    outputProbeBus=0, outputProbe=0, outputMute=0,
     ir0L=0, ir1L=0, ir2L=0, ir3L=0, ir4L=0, ir5L=0,
     ir0R=0, ir1R=0, ir2R=0, ir3R=0, ir4R=0, ir5R=0|
     var foa, common, speakers, leftIR, rightIR, stereo, binaural, output, blend;
@@ -65,8 +67,18 @@ SynthDef(\fqpOutput, { |foaBus=16, normBus=20, mode=1, volume=0.4, meter=0,
     Out.ar(probeBus, binaural * probe);
     // Смена декодера и уровня не должна мгновенно обрывать сигнал.
     blend = Lag.kr(mode, 0.03);
-    output = stereo * (1 - blend) + binaural * blend;
-    Out.ar(0, Limiter.ar(output * Lag.kr(volume, 0.02), 0.85));
+    // В sclang бинарные операторы имеют одинаковый приоритет: каждое слагаемое в скобках.
+    output = [
+        (stereo[0] * (1 - blend)) + (binaural[0] * blend),
+        (stereo[1] * (1 - blend)) + (binaural[1] * blend)
+    ];
+    Out.ar(monitorProbeBus, [
+        stereo[0], stereo[1], output[0], output[1],
+        binaural[0] * blend, binaural[1] * blend
+    ] * monitorProbe);
+    output = Limiter.ar(output * Lag.kr(volume, 0.02), 0.85);
+    Out.ar(outputProbeBus, output * outputProbe);
+    Out.ar(0, output * (1 - outputMute));
 }).add;
 SynthDef(\fqpMeter, { |foaBus=16|
     SendReply.kr(Impulse.kr(8), '/fqp/level', [Amplitude.kr(In.ar(foaBus, 1))]);
@@ -127,6 +139,8 @@ SynthDef(\fqpIRProbe, { |outBus=16, irL=0, irR=0|
     if(~probeBus.notNil) { ~probeBus.free };
     if(~speakerBus.notNil) { ~speakerBus.free };
     if(~foaProbeBus.notNil) { ~foaProbeBus.free };
+    if(~monitorProbeBus.notNil) { ~monitorProbeBus.free };
+    if(~outputProbeBus.notNil) { ~outputProbeBus.free };
 };
 
 if(~testMode == "check") {
@@ -135,7 +149,7 @@ if(~testMode == "check") {
 } {
     if((~testMode == "smoke") or: { (~testMode == "load") or: {
         (~testMode == "dense") or: { (~testMode == "endurance") or: {
-            (~testMode == "verify") or: { ~testMode == "gui" } } }
+            ~testMode == "gui" } }
     } }) {
         ~volume = 0
     };
@@ -181,11 +195,12 @@ if(~testMode == "check") {
             };
             ~master = Synth.head(~decodeGroup, \fqpOutput, [
                 \foaBus, ~foaBus.index, \normBus, ~normBus.index,
-                \mode, ~mode, \volume, ~volume
+                \mode, ~mode, \volume, ~volume,
+                \outputMute, (~testMode == "verify").if(1, 0)
             ] ++ irArgs);
             "FQP_SC_READY".postln;
             if(~testMode == "verify") {
-                var captureDir, capturePath, overlapPath, binauralPath, irPath, speakerPath, masterFoaPath;
+                var captureDir, capturePath, overlapPath, binauralPath, irPath, speakerPath, masterFoaPath, monitorPath, mode1Path, outputPath;
                 captureDir = (PathName(thisProcess.nowExecutingPath).pathOnly
                     +/+ "../../outputs/sc_validation").standardizePath;
                 File.mkdir(captureDir);
@@ -193,17 +208,27 @@ if(~testMode == "check") {
                 binauralPath = captureDir +/+ "binaural_left.wav";
                 speakerPath = captureDir +/+ "speakers_left.wav";
                 masterFoaPath = captureDir +/+ "master_foa_left.wav";
+                monitorPath = captureDir +/+ "stereo_monitor_left.wav";
+                mode1Path = captureDir +/+ "binaural_mode_left.wav";
+                outputPath = captureDir +/+ "stereo_output_left.wav";
                 ~captureBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 4);
                 ~stereoBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 2);
                 ~speakerBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 6);
                 ~masterFoaBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 4);
+                ~monitorBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 6);
+                ~outputBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 2);
                 ~probeBus = Bus.audio(s, 2);
                 ~speakerBus = Bus.audio(s, 6);
                 ~foaProbeBus = Bus.audio(s, 4);
+                ~monitorProbeBus = Bus.audio(s, 6);
+                ~outputProbeBus = Bus.audio(s, 2);
                 s.sync;
                 ~master.set(\probeBus, ~probeBus.index, \probe, 1,
                     \speakerProbeBus, ~speakerBus.index, \speakerProbe, 1,
-                    \foaProbeBus, ~foaProbeBus.index, \foaProbe, 1);
+                    \foaProbeBus, ~foaProbeBus.index, \foaProbe, 1,
+                    \monitorProbeBus, ~monitorProbeBus.index, \monitorProbe, 1,
+                    \outputProbeBus, ~outputProbeBus.index, \outputProbe, 1,
+                    \mode, 0);
                 Synth.head(~decodeGroup, \fqpCapture, [
                     \foaBus, ~foaBus.index, \normBus, ~normBus.index,
                     \target, ~captureBuffer.bufnum
@@ -217,6 +242,12 @@ if(~testMode == "check") {
                 Synth.tail(~decodeGroup, \fqpCaptureFour, [
                     \inputBus, ~foaProbeBus.index, \target, ~masterFoaBuffer.bufnum
                 ]);
+                Synth.tail(~decodeGroup, \fqpCaptureSix, [
+                    \inputBus, ~monitorProbeBus.index, \target, ~monitorBuffer.bufnum
+                ]);
+                Synth.tail(~decodeGroup, \fqpCaptureStereo, [
+                    \inputBus, ~outputProbeBus.index, \target, ~outputBuffer.bufnum
+                ]);
                 0.05.wait;
                 Synth.tail(~grainGroup, \fqpGrain, [
                     \foaBus, ~foaBus.index, \normBus, ~normBus.index,
@@ -228,12 +259,41 @@ if(~testMode == "check") {
                 ~stereoBuffer.write(binauralPath, "WAV", "float");
                 ~speakerBuffer.write(speakerPath, "WAV", "float");
                 ~masterFoaBuffer.write(masterFoaPath, "WAV", "float");
+                ~monitorBuffer.write(monitorPath, "WAV", "float");
+                ~outputBuffer.write(outputPath, "WAV", "float");
                 s.sync;
                 ~captureBuffer.free;
                 ~stereoBuffer.free;
                 ~speakerBuffer.free;
                 ~masterFoaBuffer.free;
-                ~master.set(\probe, 0, \speakerProbe, 0, \foaProbe, 0);
+                ~monitorBuffer.free;
+                ~outputBuffer.free;
+                ~master.set(\probe, 0, \speakerProbe, 0, \foaProbe, 0, \monitorProbe, 0);
+                ~master.set(\mode, 1, \probe, 1, \monitorProbe, 1);
+                0.2.wait;
+                ~monitorBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 6);
+                ~stereoBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 2);
+                s.sync;
+                Synth.tail(~decodeGroup, \fqpCaptureSix, [
+                    \inputBus, ~monitorProbeBus.index, \target, ~monitorBuffer.bufnum
+                ]);
+                Synth.tail(~decodeGroup, \fqpCaptureStereo, [
+                    \inputBus, ~probeBus.index, \target, ~stereoBuffer.bufnum
+                ]);
+                0.05.wait;
+                Synth.tail(~grainGroup, \fqpGrain, [
+                    \foaBus, ~foaBus.index, \normBus, ~normBus.index,
+                    \buf, ~sources[\piano_C4].bufnum, \start, 16000,
+                    \dur, 0.12, \az, 90, \el, 0, \amp, 1
+                ]);
+                0.55.wait;
+                ~monitorBuffer.write(mode1Path, "WAV", "float");
+                // Та же временная сетка, что и при записи после переключателя.
+                ~stereoBuffer.write(captureDir +/+ "binaural_mode_reference.wav", "WAV", "float");
+                s.sync;
+                ~monitorBuffer.free;
+                ~stereoBuffer.free;
+                ~master.set(\probe, 0, \monitorProbe, 0);
                 overlapPath = captureDir +/+ "foa_overlap.wav";
                 ~captureBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 4);
                 s.sync;
@@ -242,7 +302,7 @@ if(~testMode == "check") {
                     \target, ~captureBuffer.bufnum
                 ]);
                 0.05.wait;
-                s.makeBundle(s.latency, {
+                s.makeBundle(0, {
                     [0, 90].do { |angle|
                         Synth.tail(~grainGroup, \fqpGrain, [
                             \foaBus, ~foaBus.index, \normBus, ~normBus.index,
@@ -261,7 +321,7 @@ if(~testMode == "check") {
                 Synth.tail(~decodeGroup, \fqpCaptureStereo, [
                     \inputBus, ~probeBus.index, \target, ~stereoBuffer.bufnum
                 ]);
-                s.makeBundle(s.latency, {
+                s.makeBundle(0, {
                     Synth.after(~master, \fqpIRProbe, [
                         \outBus, ~probeBus.index,
                         \irL, ~irSpec[2].bufnum, \irR, ~irSpec[3].bufnum
@@ -277,6 +337,9 @@ if(~testMode == "check") {
                 ("FQP_SC_CAPTURE " ++ binauralPath).postln;
                 ("FQP_SC_CAPTURE " ++ speakerPath).postln;
                 ("FQP_SC_CAPTURE " ++ masterFoaPath).postln;
+                ("FQP_SC_CAPTURE " ++ monitorPath).postln;
+                ("FQP_SC_CAPTURE " ++ mode1Path).postln;
+                ("FQP_SC_CAPTURE " ++ outputPath).postln;
                 ("FQP_SC_CAPTURE " ++ overlapPath).postln;
                 ("FQP_SC_CAPTURE " ++ irPath).postln;
                 0.exit;
