@@ -12,6 +12,7 @@ s.options.numOutputBusChannels = 2;
 s.options.numInputBusChannels = 0; // Вход не нужен; не активировать микрофон при прослушивании в Bluetooth-наушниках.
 s.options.memSize = 32768;
 s.options.blockSize = 64;
+s.latency = 0.1; // OSC-пакеты с меткой времени вместо немедленной отправки гранул.
 
 ~names = [\piano_C4, \piano_E4, \guitar];
 ~directions = ["front", "left", "back", "right", "up", "down"];
@@ -26,7 +27,8 @@ s.options.blockSize = 64;
 ~mode = 1;
 ~running = false;
 
-SynthDef(\fqpGrain, { |foaBus=16, normBus=20, buf=0, start=0, dur=0.12, az=0, el=0, amp=1|
+SynthDef(\fqpGrain, { |foaBus=16, normBus=20, buf=0, start=0, dur=0.12, az=0, el=0, amp=1,
+    markerBus=0, marker=0|
     var phase, window, signal, azRad, elRad;
     phase = Line.ar(0, 1, dur, doneAction: 2);
     window = (1 - (phase * (2 * pi)).cos) * 0.5;
@@ -36,6 +38,7 @@ SynthDef(\fqpGrain, { |foaBus=16, normBus=20, buf=0, start=0, dur=0.12, az=0, el
     Out.ar(foaBus, [signal / sqrt(2), signal * elRad.cos * azRad.sin,
         signal * elRad.sin, signal * elRad.cos * azRad.cos]);
     Out.ar(normBus, window * amp.abs);
+    Out.ar(markerBus, (DC.ar(1) - Delay1.ar(DC.ar(1))) * marker);
 }).add;
 
 SynthDef(\fqpOutput, { |foaBus=16, normBus=20, mode=1, volume=0.4, meter=0,
@@ -87,6 +90,12 @@ SynthDef(\fqpCapture, { |foaBus=16, normBus=20, target=0|
     var foa = In.ar(foaBus, 4) / In.ar(normBus, 1).max(1);
     RecordBuf.ar(foa, target, loop: 0, doneAction: 2);
 }).add;
+SynthDef(\fqpCaptureRaw, { |foaBus=16, target=0|
+    RecordBuf.ar(In.ar(foaBus, 4), target, loop: 0, doneAction: 2);
+}).add;
+SynthDef(\fqpCaptureMono, { |inputBus=16, target=0|
+    RecordBuf.ar(In.ar(inputBus, 1), target, loop: 0, doneAction: 2);
+}).add;
 SynthDef(\fqpCaptureStereo, { |inputBus=16, target=0|
     RecordBuf.ar(In.ar(inputBus, 2), target, loop: 0, doneAction: 2);
 }).add;
@@ -110,17 +119,25 @@ SynthDef(\fqpIRProbe, { |outBus=16, irL=0, irR=0|
     ~stop.value;
     ~running = true;
     ~routine = Routine({
-        var index = 0, buf, grainFrames, sourceStep, startFrame;
+        var index = 0, buf, grainFrames, sourceStep, startFrame, args;
         while { ~running } {
             buf = ~sources[~sourceName];
             grainFrames = (~grainMs * s.sampleRate / 1000).round.asInteger.clip(3, buf.numFrames);
             sourceStep = (~sourceStepMs * s.sampleRate / 1000).round.asInteger.max(1);
             startFrame = (index * sourceStep) % (buf.numFrames - grainFrames + 1);
-            Synth.tail(~grainGroup, \fqpGrain, [
+            if(~testMode == "motion") {
+                ("FQP_SC_EVENT " ++ index ++ " " ++ Main.elapsedTime ++ " "
+                    ++ startFrame ++ " " ++ ((~azStart + (index * ~azStep)) % 360)).postln;
+            };
+            args = [
                 \foaBus, ~foaBus.index, \normBus, ~normBus.index, \buf, buf.bufnum,
                 \start, startFrame, \dur, grainFrames / s.sampleRate,
                 \az, (~azStart + (index * ~azStep)) % 360, \el, ~elevation, \amp, 1
-            ]);
+            ];
+            if(~testMode == "motion") {
+                args = args ++ [\markerBus, ~markerBus.index, \marker, 1];
+            };
+            s.bind({ Synth.tail(~grainGroup, \fqpGrain, args) });
             index = index + 1;
             (~hopMs / 1000).wait;
         };
@@ -141,6 +158,7 @@ SynthDef(\fqpIRProbe, { |outBus=16, irL=0, irR=0|
     if(~foaProbeBus.notNil) { ~foaProbeBus.free };
     if(~monitorProbeBus.notNil) { ~monitorProbeBus.free };
     if(~outputProbeBus.notNil) { ~outputProbeBus.free };
+    if(~markerBus.notNil) { ~markerBus.free };
 };
 
 if(~testMode == "check") {
@@ -149,7 +167,7 @@ if(~testMode == "check") {
 } {
     if((~testMode == "smoke") or: { (~testMode == "load") or: {
         (~testMode == "dense") or: { (~testMode == "endurance") or: {
-            ~testMode == "gui" } }
+            (~testMode == "motion") or: { ~testMode == "gui" } } }
     } }) {
         ~volume = 0
     };
@@ -199,6 +217,38 @@ if(~testMode == "check") {
                 \outputMute, (~testMode == "verify").if(1, 0)
             ] ++ irArgs);
             "FQP_SC_READY".postln;
+            if(~testMode == "motion") {
+                var motionPath, markerPath;
+                motionPath = (PathName(thisProcess.nowExecutingPath).pathOnly
+                    +/+ "../../outputs/sc_validation/motion_raw_foa.wav").standardizePath;
+                markerPath = (PathName(thisProcess.nowExecutingPath).pathOnly
+                    +/+ "../../outputs/sc_validation/motion_markers.wav").standardizePath;
+                ~captureBuffer = Buffer.alloc(s, s.sampleRate.asInteger * 2, 4);
+                ~markerBuffer = Buffer.alloc(s, s.sampleRate.asInteger * 2, 1);
+                ~markerBus = Bus.audio(s, 1);
+                s.sync;
+                Synth.head(~decodeGroup, \fqpCaptureRaw, [
+                    \foaBus, ~foaBus.index, \target, ~captureBuffer.bufnum
+                ]);
+                Synth.tail(~decodeGroup, \fqpCaptureMono, [
+                    \inputBus, ~markerBus.index, \target, ~markerBuffer.bufnum
+                ]);
+                ("FQP_SC_TEMPO " ++ TempoClock.default.tempo ++ " LATENCY " ++ s.latency).postln;
+                ~start.value;
+                1.25.wait;
+                ~stop.value;
+                0.9.wait;
+                ~captureBuffer.write(motionPath, "WAV", "float");
+                ~markerBuffer.write(markerPath, "WAV", "float");
+                s.sync;
+                ~captureBuffer.free;
+                ~markerBuffer.free;
+                ~cleanup.value;
+                s.quit;
+                ("FQP_SC_MOTION_CAPTURE " ++ motionPath).postln;
+                ("FQP_SC_MOTION_CAPTURE " ++ markerPath).postln;
+                0.exit;
+            };
             if(~testMode == "verify") {
                 var captureDir, capturePath, overlapPath, binauralPath, irPath, speakerPath, masterFoaPath, monitorPath, mode1Path, outputPath;
                 captureDir = (PathName(thisProcess.nowExecutingPath).pathOnly
