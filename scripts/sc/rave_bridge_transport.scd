@@ -180,9 +180,9 @@ s.waitForBoot({
                 if(gui) {
                     {
                         var win, button, status, row, modeButton;
-                        win = Window("RAVE поток → гранулы → FOA", Rect(150, 120, 520, 365));
+                        win = Window("Гранулярный синтез — потоковый режим", Rect(150, 120, 520, 365));
                         StaticText(win, Rect(12, 10, 490, 24)).string_(
-                            "Источник: Iowa piano C4 · декодирование Python → SC");
+                            "Источник: пианино C4 (Iowa). RAVE декодирует звук во время работы.");
                         button = Button(win, Rect(12, 42, 235, 30))
                             .states_([["Запуск"], ["Стоп"]])
                             .value_(1)
@@ -190,9 +190,10 @@ s.waitForBoot({
                                 ~playing = view.value == 1;
                                 // Поток буферизуется и при остановленных гранулах.
                                 ~master.set(\volume, ~playing.if(volume, 0));
+                                status.string = ~playing.if("Гранулы звучат", "Гранулы остановлены");
                             });
                         status = StaticText(win, Rect(255, 42, 250, 30))
-                            .string_("Поток активен · стоп отключает гранулы");
+                            .string_("Гранулы звучат");
                         row = { |label, y, low, high, initial, setter|
                             var slider, text;
                             StaticText(win, Rect(12, y, 170, 22)).string_(label);
@@ -224,7 +225,7 @@ s.waitForBoot({
                             .states_([["Бинауральный SADIE II"], ["Стереомонитор"]])
                             .action_({ |view| ~master.set(\mode, 1 - view.value) });
                         StaticText(win, Rect(12, 312, 490, 40))
-                            .string_("Повтор C4 (~3 с) с непрерывным декодером. Не вход с микрофона.");
+                            .string_("C4 повторяется каждые 3 с. Вход — запись, не микрофон.");
                         win.onClose = {
                             ~bridgeStarted = false;
                             ~playing = false;

@@ -480,7 +480,7 @@ if(~testMode == "check") {
                     ~guiSliders[key] = slider;
                 };
                 {
-                    win = Window("RAVE → grains → FOA → headphones", Rect(150, 120, 500, 365));
+                    win = Window("Гранулярный синтез — подготовленные источники", Rect(150, 120, 500, 365));
                     StaticText(win, Rect(12, 10, 110, 22)).string_("Источник RAVE");
                     menu = PopUpMenu(win, Rect(130, 10, 170, 22)).items_(~names.collect(_.asString));
                     menu.action = { |view| ~sourceName = ~names[view.value] };
@@ -500,7 +500,7 @@ if(~testMode == "check") {
                         .states_([["Бинауральный SADIE II"], ["Только стереомонитор"]])
                         .action_({ |view| ~mode = 1 - view.value; ~master.set(\mode, ~mode) });
                     StaticText(win, Rect(12, 313, 480, 40))
-                        .string_("RAVE заранее в WAV. Перед/зад не подтверждены на слух.");
+                        .string_("Источники подготовлены заранее. Перед/зад не подтверждены на слух.");
                     win.onClose = { ~cleanup.value };
                     win.front;
                     if(~testMode == "gui") {

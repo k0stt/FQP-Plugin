@@ -14,9 +14,9 @@ import soundfile as sf
 import torch
 
 from benchmark_rave_streaming import INPUT, MODEL, full_latent
+from bridge_runtime import CHUNK, PREFILL, ROOT, SC_EXE, SC_SCRIPT, SLOTS, read_process, wait_ready
 from osc_bridge import message, parse, set_buffer
 from rave_reconstruct import encode_deterministic
-from test_rave_sc_transport import CHUNK, PREFILL, ROOT, SC_EXE, SC_SCRIPT, SLOTS, _read_process, _ready
 
 
 def run(device: str, model_path: Path, input_path: Path, sc_exe: Path,
@@ -49,14 +49,14 @@ def run(device: str, model_path: Path, input_path: Path, sc_exe: Path,
         process = subprocess.Popen([str(sc_exe), "-D", str(SC_SCRIPT.resolve())],
                                    cwd=Path.cwd(), env=env, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, errors="replace")
-        threading.Thread(target=_read_process, args=(
+        threading.Thread(target=read_process, args=(
             process, events, ROOT / "live_sclang.log"), daemon=True).start()
         sent = 0
         ticks = 0
         late = 0
         levels = None
         try:
-            bufnum, lang_port = _ready(process, events, 30)
+            bufnum, lang_port = wait_ready(process, events, 30)
             server = ("127.0.0.1", 57110)
             language = ("127.0.0.1", lang_port)
 

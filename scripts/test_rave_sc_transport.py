@@ -17,46 +17,13 @@ import torch
 from scipy.signal import fftconvolve
 
 from benchmark_rave_streaming import INPUT, MODEL, full_latent
+from bridge_runtime import CHUNK, PREFILL, ROOT, SC_EXE, SC_SCRIPT, SLOTS, read_process, wait_ready
 from check_sc_capture import compare_convolution
 from decode_foa_binaural import load_hrirs, virtual_speakers
 from fetch_sadie_hrtf import SOFA_NAME
 from osc_bridge import message, parse, set_buffer
 from rave_reconstruct import encode_deterministic
 from render_granular_foa import Grain, render_foa
-
-
-ROOT = Path("outputs/rave_streaming")
-SC_SCRIPT = Path("scripts/sc/rave_bridge_transport.scd")
-SC_EXE = Path(r"C:\Program Files\SuperCollider-3.14.1\sclang.exe")
-CHUNK = 2048
-SLOTS = 8
-PREFILL = 4
-
-
-def _read_process(process: subprocess.Popen, events: queue.Queue, log: Path) -> None:
-    with log.open("w", encoding="utf-8") as file:
-        for line in process.stdout:
-            file.write(line)
-            file.flush()
-            if "FQP_BRIDGE_" in line or "ERROR" in line:
-                events.put(line.strip())
-
-
-def _ready(process: subprocess.Popen, events: queue.Queue, timeout: float) -> tuple[int, int]:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            raise RuntimeError(f"sclang завершился до запуска: {process.returncode}")
-        try:
-            line = events.get(timeout=min(0.5, max(.01, deadline - time.monotonic())))
-        except queue.Empty:
-            continue
-        if line.startswith("FQP_BRIDGE_READY "):
-            _, buf, port = line.split()
-            return int(buf), int(port)
-        if line.startswith("ERROR"):
-            raise RuntimeError(line)
-    raise TimeoutError("Не дождался FQP_BRIDGE_READY")
 
 
 def _recv(sock: socket.socket, timeout: float) -> tuple[str, tuple[int | float, ...]]:
@@ -95,11 +62,11 @@ def run(model_path: Path, input_path: Path, sc_exe: Path, device: str,
         process = subprocess.Popen([str(sc_exe), "-D", str(SC_SCRIPT.resolve())],
                                    cwd=Path.cwd(), env=env, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, errors="replace")
-        reader = threading.Thread(target=_read_process, args=(
+        reader = threading.Thread(target=read_process, args=(
             process, received, ROOT / f"bridge_{label}_sclang.log"), daemon=True)
         reader.start()
         try:
-            bufnum, lang_port = _ready(process, received, 30)
+            bufnum, lang_port = wait_ready(process, received, 30)
             server = ("127.0.0.1", 57110)
             language = ("127.0.0.1", lang_port)
             parts = []
