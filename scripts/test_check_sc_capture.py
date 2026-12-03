@@ -3,7 +3,8 @@ import unittest
 import numpy as np
 
 from check_sc_capture import (
-    check_binaural, check_capture, check_monitor, check_overlap, check_stereo_output,
+    check_binaural, check_binaural_output, check_capture, check_monitor,
+    check_overlap, check_stereo_output,
 )
 from decode_foa_binaural import virtual_speakers
 from scipy.signal import fftconvolve
@@ -80,6 +81,18 @@ class SCFOACaptureTests(unittest.TestCase):
         self.assertEqual(check_stereo_output(output, monitor)["delay_samples"], 200)
         with self.assertRaises(ValueError):
             check_stereo_output(np.zeros_like(output), monitor)
+
+    def test_binaural_limiter_delay_same_in_both_ears(self):
+        reference = np.zeros((6000, 2))
+        reference[500:3000, 0] = .2
+        reference[600:3100, 1] = .1
+        output = np.zeros_like(reference)
+        output[700:3200, 0] = .08
+        output[800:3300, 1] = .04
+        self.assertEqual(check_binaural_output(output, reference)["limiter_delay_samples"], 200)
+        output[:, 1] = 0
+        with self.assertRaises(ValueError):
+            check_binaural_output(output, reference)
 
 
 if __name__ == "__main__":

@@ -151,6 +151,18 @@ def check_stereo_output(output: np.ndarray, monitor: np.ndarray,
             "output_peak": float(np.max(np.abs(output)))}
 
 
+def check_binaural_output(output: np.ndarray, binaural: np.ndarray,
+                          volume: float = .4) -> dict:
+    if (output.ndim != 2 or binaural.shape != output.shape or output.shape[1] != 2
+            or not np.isfinite(output).all() or not np.isfinite(binaural).all()):
+        raise ValueError("Неверная запись бинаурального выхода после ограничителя")
+    ears = [compare_convolution(output[:, i], binaural[:, i] * volume,
+                                max_delay=4410) for i in range(2)]
+    if ears[0]["delay_samples"] != ears[1]["delay_samples"]:
+        raise ValueError("Неодинаковая задержка ушей после ограничителя")
+    return {"ears": ears, "limiter_delay_samples": ears[0]["delay_samples"]}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--foa", type=Path, default=Path("outputs/sc_validation/foa_left.wav"))
@@ -163,6 +175,8 @@ if __name__ == "__main__":
     parser.add_argument("--binaural-mode", type=Path, default=Path("outputs/sc_validation/binaural_mode_left.wav"))
     parser.add_argument("--binaural-mode-reference", type=Path,
                         default=Path("outputs/sc_validation/binaural_mode_reference.wav"))
+    parser.add_argument("--binaural-output", type=Path,
+                        default=Path("outputs/sc_validation/binaural_output_left.wav"))
     parser.add_argument("--hrir-probe", type=Path, default=Path("outputs/sc_validation/hrir_probe.wav"))
     parser.add_argument("--hrtf", type=Path, default=Path("data/hrtf") / SOFA_NAME)
     parser.add_argument("--report", type=Path, default=Path("outputs/sc_validation/check.json"))
@@ -203,12 +217,21 @@ if __name__ == "__main__":
     report["monitor_stereo"] = check_monitor(stereo_monitor, expected_stereo, 0, sr)
     report["monitor_binaural"] = check_monitor(mode_monitor, mode_reference, 1, sr)
     stereo_output, output_sr = sf.read(args.stereo_output, dtype="float64", always_2d=True)
+    binaural_output, binaural_output_sr = sf.read(args.binaural_output, dtype="float64", always_2d=True)
     if output_sr != sr:
         parser.error("Неверная частота записи после ограничителя")
+    if binaural_output_sr != sr:
+        parser.error("Неверная частота бинаурального выхода после ограничителя")
     report["stereo_output"] = check_stereo_output(stereo_output, stereo_monitor, sr=sr)
+    report["binaural_output"] = check_binaural_output(binaural_output, mode_reference)
+    report["internal_binaural_dsp_delay_samples"] = (
+        report["binaural_check"]["binaural"][0]["delay_samples"]
+        + report["binaural_output"]["limiter_delay_samples"]
+    )
     for key, path in (("stereo_monitor", args.stereo_monitor),
                       ("binaural_mode", args.binaural_mode),
                       ("stereo_output", args.stereo_output),
+                      ("binaural_output", args.binaural_output),
                       ("binaural_mode_reference", args.binaural_mode_reference)):
         report[key + "_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     report["hrtf_sha256"] = hashlib.sha256(args.hrtf.read_bytes()).hexdigest()

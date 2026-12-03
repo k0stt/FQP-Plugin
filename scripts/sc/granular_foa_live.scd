@@ -250,7 +250,7 @@ if(~testMode == "check") {
                 0.exit;
             };
             if(~testMode == "verify") {
-                var captureDir, capturePath, overlapPath, binauralPath, irPath, speakerPath, masterFoaPath, monitorPath, mode1Path, outputPath;
+                var captureDir, capturePath, overlapPath, binauralPath, irPath, speakerPath, masterFoaPath, monitorPath, mode1Path, outputPath, mode1OutputPath;
                 captureDir = (PathName(thisProcess.nowExecutingPath).pathOnly
                     +/+ "../../outputs/sc_validation").standardizePath;
                 File.mkdir(captureDir);
@@ -261,6 +261,7 @@ if(~testMode == "check") {
                 monitorPath = captureDir +/+ "stereo_monitor_left.wav";
                 mode1Path = captureDir +/+ "binaural_mode_left.wav";
                 outputPath = captureDir +/+ "stereo_output_left.wav";
+                mode1OutputPath = captureDir +/+ "binaural_output_left.wav";
                 ~captureBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 4);
                 ~stereoBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 2);
                 ~speakerBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 6);
@@ -323,12 +324,16 @@ if(~testMode == "check") {
                 0.2.wait;
                 ~monitorBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 6);
                 ~stereoBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 2);
+                ~outputBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 2);
                 s.sync;
                 Synth.tail(~decodeGroup, \fqpCaptureSix, [
                     \inputBus, ~monitorProbeBus.index, \target, ~monitorBuffer.bufnum
                 ]);
                 Synth.tail(~decodeGroup, \fqpCaptureStereo, [
                     \inputBus, ~probeBus.index, \target, ~stereoBuffer.bufnum
+                ]);
+                Synth.tail(~decodeGroup, \fqpCaptureStereo, [
+                    \inputBus, ~outputProbeBus.index, \target, ~outputBuffer.bufnum
                 ]);
                 0.05.wait;
                 Synth.tail(~grainGroup, \fqpGrain, [
@@ -340,9 +345,11 @@ if(~testMode == "check") {
                 ~monitorBuffer.write(mode1Path, "WAV", "float");
                 // Та же временная сетка, что и при записи после переключателя.
                 ~stereoBuffer.write(captureDir +/+ "binaural_mode_reference.wav", "WAV", "float");
+                ~outputBuffer.write(mode1OutputPath, "WAV", "float");
                 s.sync;
                 ~monitorBuffer.free;
                 ~stereoBuffer.free;
+                ~outputBuffer.free;
                 ~master.set(\probe, 0, \monitorProbe, 0);
                 overlapPath = captureDir +/+ "foa_overlap.wav";
                 ~captureBuffer = Buffer.alloc(s, (s.sampleRate * 0.5).asInteger, 4);
@@ -390,6 +397,7 @@ if(~testMode == "check") {
                 ("FQP_SC_CAPTURE " ++ monitorPath).postln;
                 ("FQP_SC_CAPTURE " ++ mode1Path).postln;
                 ("FQP_SC_CAPTURE " ++ outputPath).postln;
+                ("FQP_SC_CAPTURE " ++ mode1OutputPath).postln;
                 ("FQP_SC_CAPTURE " ++ overlapPath).postln;
                 ("FQP_SC_CAPTURE " ++ irPath).postln;
                 0.exit;
